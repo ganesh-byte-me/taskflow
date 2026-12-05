@@ -1,0 +1,11 @@
+.env
+.env.*
+*.env
+!.env.example
+.aws/
+secrets/
+*.pem
+*.key
+.venv/
+__pycache__/
+.pytest_cache/

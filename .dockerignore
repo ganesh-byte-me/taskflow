@@ -1,0 +1,13 @@
+.git
+.env
+.env.*
+*.env
+.aws
+**/.aws
+secrets
+**/secrets
+**/*.pem
+**/*.key
+.venv
+**/__pycache__
+.pytest_cache
