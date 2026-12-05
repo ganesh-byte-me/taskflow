@@ -4,3 +4,4 @@ SQLAlchemy>=2.0,<2.1
 psycopg[binary]>=3.2,<4
 alembic>=1.16,<2
 pydantic-settings>=2.7,<3
+aio-pika>=9.5,<10

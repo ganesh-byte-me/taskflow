@@ -11,7 +11,10 @@ class JsonFormatter(logging.Formatter):
             "logger": record.name,
             "message": record.getMessage(),
         }
-        for field in ("job_id", "method", "path", "status_code", "duration_ms", "error_type"):
+        for field in (
+            "job_id", "event_id", "method", "path", "status_code", "duration_ms",
+            "error_type", "retry_in", "attempt", "job_status", "job_count",
+        ):
             if hasattr(record, field):
                 entry[field] = getattr(record, field)
         return json.dumps(entry)

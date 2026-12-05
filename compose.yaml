@@ -35,8 +35,49 @@ services:
       timeout: 3s
       retries: 15
 
+  publisher:
+    build:
+      context: .
+      target: runtime
+    command: ["python", "-m", "taskflow.publisher"]
+    environment:
+      DATABASE_URL: ${DATABASE_URL:-postgresql+psycopg://taskflow:taskflow@postgres:5432/taskflow}
+      RABBITMQ_URL: ${RABBITMQ_URL:-amqp://taskflow:taskflow@rabbitmq:5672/}
+      JOBS_QUEUE: ${JOBS_QUEUE:-taskflow.jobs}
+      PUBLISHER_POLL_INTERVAL: ${PUBLISHER_POLL_INTERVAL:-1}
+      PUBLISHER_RETRY_MAX: ${PUBLISHER_RETRY_MAX:-30}
+      PUBLISHER_BROKER_TIMEOUT: ${PUBLISHER_BROKER_TIMEOUT:-5}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  worker:
+    build:
+      context: .
+      target: runtime
+    command: ["python", "-m", "taskflow.worker"]
+    scale: 2
+    environment:
+      DATABASE_URL: ${DATABASE_URL:-postgresql+psycopg://taskflow:taskflow@postgres:5432/taskflow}
+      RABBITMQ_URL: ${RABBITMQ_URL:-amqp://taskflow:taskflow@rabbitmq:5672/}
+      JOBS_QUEUE: ${JOBS_QUEUE:-taskflow.jobs}
+      WORKER_TIMEOUT: ${WORKER_TIMEOUT:-30}
+      WORKER_LEASE_GRACE: ${WORKER_LEASE_GRACE:-15}
+      WORKER_MAX_ATTEMPTS: ${WORKER_MAX_ATTEMPTS:-3}
+      WORKER_RETRY_DELAY: ${WORKER_RETRY_DELAY:-5}
+      WORKER_RECOVERY_INTERVAL: ${WORKER_RECOVERY_INTERVAL:-5}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+    depends_on:
+      postgres:
+        condition: service_healthy
+
   rabbitmq:
     image: rabbitmq:4
+    hostname: rabbitmq
+    environment:
+      RABBITMQ_DEFAULT_USER: taskflow
+      RABBITMQ_DEFAULT_PASS: taskflow
     volumes:
       - rabbitmq_data:/var/lib/rabbitmq
     healthcheck:
@@ -52,8 +93,11 @@ services:
       target: test
     environment:
       TEST_DATABASE_URL: *database-url
+      TEST_RABBITMQ_URL: amqp://taskflow:taskflow@rabbitmq:5672/
     depends_on:
       postgres:
+        condition: service_healthy
+      rabbitmq:
         condition: service_healthy
 
 volumes:

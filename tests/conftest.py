@@ -2,6 +2,7 @@ import os
 from pathlib import Path
 from uuid import uuid4
 
+import aio_pika
 import pytest
 from alembic import command
 from alembic.config import Config
@@ -59,3 +60,24 @@ def client(database, db_engine):
     app = create_app(Settings(database_url=url.render_as_string(hide_password=False)))
     with TestClient(app) as test_client:
         yield test_client
+
+
+@pytest.fixture
+def anyio_backend():
+    return "asyncio"
+
+
+@pytest.fixture
+async def rabbitmq():
+    url = os.environ.get("TEST_RABBITMQ_URL")
+    if not url:
+        pytest.fail("Set TEST_RABBITMQ_URL to a RabbitMQ broker with queue permissions.")
+
+    connection = await aio_pika.connect(url, timeout=5)
+    async with connection:
+        channel = await connection.channel()
+        queue = await channel.declare_queue(f"taskflow.test.{uuid4().hex}", durable=True)
+        try:
+            yield url, queue
+        finally:
+            await queue.delete()

@@ -19,6 +19,10 @@ class Job(Base):
             name="ck_jobs_status",
         ),
         CheckConstraint("attempt_count >= 0", name="ck_jobs_attempt_count"),
+        Index(
+            "ix_jobs_expired_leases", "lease_expires_at", "id",
+            postgresql_where=text("status = 'running'"),
+        ),
     )
 
     id: Mapped[UUID] = mapped_column(primary_key=True)
@@ -29,6 +33,9 @@ class Job(Base):
     result: Mapped[Any | None] = mapped_column(JSONB(none_as_null=True))
     error: Mapped[str | None] = mapped_column(Text)
     lease_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    next_attempt_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
     )
