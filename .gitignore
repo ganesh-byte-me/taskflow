@@ -2,10 +2,14 @@
 .env.*
 *.env
 !.env.example
+.envrc
 .aws/
+.ssh/
 secrets/
 *.pem
 *.key
+*.p12
+*.pfx
 .venv/
 __pycache__/
 .pytest_cache/

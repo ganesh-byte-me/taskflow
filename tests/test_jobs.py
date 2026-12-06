@@ -120,3 +120,35 @@ def test_readiness_fails_when_outbox_is_missing(client, db_engine):
     finally:
         with db_engine.begin() as connection:
             connection.execute(text("ALTER TABLE hidden_outbox RENAME TO outbox"))
+
+
+@pytest.mark.parametrize(
+    "invalid",
+    [
+        {"recipient": "not-an-address"},
+        {"recipient": "one@example.com, two@example.com"},
+        {"subject": "Hello\r\nBcc: other@example.com"},
+        {"subject": "Hello\u2028another line"},
+        {"subject": "   "},
+        {"subject": "s" * 256},
+        {"body": ""},
+        {"body": "\n\t"},
+        {"body": "bad\0body"},
+        {"body": 42},
+        {"body": "b" * 100_001},
+        {"extra": True},
+    ],
+)
+def test_invalid_email_payload_does_not_create_rows(client, db_engine, invalid):
+    payload = {"recipient": "recipient@example.com", "subject": "Hello", "body": "Test"}
+    response = client.post("/jobs", json={"type": "email", "payload": payload | invalid})
+    assert response.status_code == 422
+    assert_empty(db_engine)
+
+
+def test_job_submission_openapi_discriminator(client):
+    schema = client.get("/openapi.json").json()["paths"]["/jobs"]["post"][
+        "requestBody"
+    ]["content"]["application/json"]["schema"]
+    assert schema["discriminator"]["propertyName"] == "type"
+    assert set(schema["discriminator"]["mapping"]) == {"echo", "email"}

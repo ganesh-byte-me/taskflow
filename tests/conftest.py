@@ -80,4 +80,4 @@ async def rabbitmq():
         try:
             yield url, queue
         finally:
-            await queue.delete()
+            await queue.delete(if_unused=False, if_empty=False)

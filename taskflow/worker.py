@@ -12,15 +12,15 @@ from pydantic import Field, ValidationError
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
-from taskflow.config import BrokerSettings
+from taskflow.config import BrokerSettings, SMTPSettings
 from taskflow.execution import claim_job, finish_attempt, recover_expired
 from taskflow.handlers import HANDLERS
 from taskflow.logging_config import configure_logging
 
-logger = logging.getLogger(__name__)
+logger = logging.getLogger("taskflow.worker")
 
 
-class WorkerSettings(BrokerSettings):
+class WorkerSettings(BrokerSettings, SMTPSettings):
     worker_timeout: float = Field(default=30, gt=0, allow_inf_nan=False)
     worker_lease_grace: float = Field(default=15, gt=0, allow_inf_nan=False)
     worker_max_attempts: int = Field(default=3, ge=1)
@@ -53,7 +53,7 @@ async def handle_message(
             else:
                 try:
                     async with asyncio.timeout(settings.worker_timeout) as timeout:
-                        result = await handler(job_id, attempt.payload)
+                        result = await handler(job_id, attempt.payload, settings)
                     if timeout.expired():
                         raise TimeoutError
                 except TimeoutError:

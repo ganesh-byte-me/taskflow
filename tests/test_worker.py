@@ -1,8 +1,12 @@
 import asyncio
 import json
+import os
+import sys
 from collections import Counter
 from contextlib import asynccontextmanager
 from datetime import timedelta
+from email import policy
+from email.parser import BytesParser
 from uuid import UUID
 
 import aio_pika
@@ -95,12 +99,12 @@ async def test_two_workers_deduplicate_active_and_finished_jobs(
     calls = Counter()
     echo = HANDLERS["echo"]
 
-    async def handler(job_id, payload):
+    async def handler(job_id, payload, settings):
         calls[job_id] += 1
         if payload["message"] == "slow":
             started.set()
             await release.wait()
-        return await echo(job_id, payload)
+        return await echo(job_id, payload, settings)
 
     monkeypatch.setitem(HANDLERS, "echo", handler)
     settings = services.model_copy(update={"worker_timeout": 5})
@@ -129,7 +133,7 @@ async def test_timeout_retry_schedule_and_attempt_limit(
     calls = Counter()
     echo = HANDLERS["echo"]
 
-    async def handler(job_id, payload):
+    async def handler(job_id, payload, settings):
         calls[job_id] += 1
         if payload["message"] == "always timeout":
             await asyncio.Event().wait()
@@ -138,7 +142,7 @@ async def test_timeout_retry_schedule_and_attempt_limit(
                 await asyncio.Event().wait()
             except asyncio.CancelledError:
                 return {"message": "late result"}
-        return await echo(job_id, payload)
+        return await echo(job_id, payload, settings)
 
     monkeypatch.setitem(HANDLERS, "echo", handler)
     async with running(run_worker, services):
@@ -184,7 +188,7 @@ async def test_worker_loss_recovery_fences_old_attempt(client, database, service
     release = asyncio.Event()
     calls = 0
 
-    async def handler(job_id, payload):
+    async def handler(job_id, payload, settings):
         nonlocal calls
         calls += 1
         if calls == 1:
@@ -283,3 +287,141 @@ async def test_attempt_cannot_finish_if_lease_expires_while_waiting_for_lock(cli
         assert get_job(client, job_id)["status"] == "running"
     finally:
         await engine.dispose()
+
+
+@pytest.fixture
+async def smtp_server():
+    state = {"accept": True, "submissions": [], "delivered": []}
+
+    async def handle(reader, writer):
+        try:
+            writer.write(b"220 test SMTP\r\n")
+            await writer.drain()
+            while line := await reader.readline():
+                command = line.split(None, 1)[0].upper()
+                if command in (b"EHLO", b"HELO", b"MAIL", b"RCPT"):
+                    writer.write(b"250 OK\r\n")
+                elif command == b"DATA":
+                    writer.write(b"354 End with a dot\r\n")
+                    await writer.drain()
+                    lines = []
+                    while (line := await reader.readline()) and line != b".\r\n":
+                        lines.append(line)
+                    message = BytesParser(policy=policy.default).parsebytes(b"".join(lines))
+                    state["submissions"].append(message)
+                    if state["accept"]:
+                        state["delivered"].append(message)
+                        writer.write(b"250 Accepted\r\n")
+                    else:
+                        writer.write(b"451 Try again later\r\n")
+                else:
+                    writer.write(b"502 Unsupported command\r\n")
+                await writer.drain()
+        finally:
+            writer.close()
+            await writer.wait_closed()
+
+    async with await asyncio.start_server(handle, "127.0.0.1", 0) as server:
+        yield server.sockets[0].getsockname()[1], state
+
+
+EMAIL_PAYLOAD = {
+    "recipient": "recipient@example.com",
+    "subject": "TaskFlow café",
+    "body": "First line.\nSecond line.",
+}
+
+
+def submit_email(client):
+    response = client.post("/jobs", json={"type": "email", "payload": EMAIL_PAYLOAD})
+    assert response.status_code == 202
+    return UUID(response.json()["id"])
+
+
+async def test_email_job_delivers_via_smtp(client, services, smtp_server):
+    port, smtp = smtp_server
+    sender = "worker@example.com"
+    settings = services.model_copy(
+        update={"smtp_host": "127.0.0.1", "smtp_port": port, "smtp_from": sender}
+    )
+    async with running(run_worker, settings):
+        job_id = submit_email(client)
+        job = await wait_for_status(client, job_id, "succeeded")
+
+    assert job["attempt_count"] == 1
+    delivered, = smtp["delivered"]
+    assert delivered["To"] == EMAIL_PAYLOAD["recipient"]
+    assert delivered["From"] == sender
+    assert delivered["Subject"] == EMAIL_PAYLOAD["subject"]
+    assert delivered.get_content().splitlines() == EMAIL_PAYLOAD["body"].splitlines()
+    assert job["result"] == {"accepted": True, "message_id": str(delivered["Message-ID"])}
+
+
+@pytest.mark.parametrize("recovers", [True, False])
+async def test_email_job_retries_smtp_rejection(client, services, smtp_server, recovers):
+    port, smtp = smtp_server
+    smtp["accept"] = False
+    settings = services.model_copy(update={"smtp_host": "127.0.0.1", "smtp_port": port})
+    async with running(run_worker, settings):
+        job_id = submit_email(client)
+        async with asyncio.timeout(5):
+            while True:
+                queued = get_job(client, job_id)
+                if queued["status"] == "queued" and queued["attempt_count"] == 1:
+                    break
+                await asyncio.sleep(0.03)
+        assert queued["error"] == "Job handler failed"
+        assert not smtp["delivered"]
+        smtp["accept"] = recovers
+        job = await wait_for_status(client, job_id, "succeeded" if recovers else "failed")
+
+    assert job["attempt_count"] == 2
+    first, second = smtp["submissions"]
+    assert first["Message-ID"] == second["Message-ID"] == f"<{job_id}@taskflow.invalid>"
+    if recovers:
+        assert job["result"]["accepted"] is True
+        assert len(smtp["delivered"]) == 1
+    else:
+        assert job["error"] == "Job handler failed"
+        assert job["result"] is None
+        assert not smtp["delivered"]
+
+
+async def test_worker_module_emits_structured_completion_at_info(client, services):
+    process = await asyncio.create_subprocess_exec(
+        sys.executable, "-m", "taskflow.worker",
+        env={
+            **os.environ,
+            "DATABASE_URL": services.database_url,
+            "RABBITMQ_URL": services.rabbitmq_url.get_secret_value(),
+            "JOBS_QUEUE": services.jobs_queue,
+            "LOG_LEVEL": "INFO",
+        },
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.STDOUT,
+    )
+    try:
+        job_id = submit(client, "log completion from worker entry point")
+        async with asyncio.timeout(10):
+            while line := await process.stdout.readline():
+                try:
+                    record = json.loads(line)
+                except ValueError:
+                    continue
+                if record.get("message") == "Job attempt recorded":
+                    break
+            else:
+                pytest.fail("Worker exited before logging completion")
+        assert record["logger"] == "taskflow.worker"
+        assert record["level"] == "INFO"
+        assert record["job_id"] == str(job_id)
+        assert record["attempt"] == 1
+        assert record["job_status"] == "succeeded"
+    finally:
+        if process.returncode is None:
+            process.terminate()
+            try:
+                await asyncio.wait_for(process.communicate(), timeout=5)
+            except TimeoutError:
+                process.kill()
+                await process.wait()

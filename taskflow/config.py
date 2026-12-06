@@ -1,6 +1,6 @@
 from typing import Literal
 
-from pydantic import Field, SecretStr
+from pydantic import EmailStr, Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -16,3 +16,10 @@ class Settings(BaseSettings):
 class BrokerSettings(Settings):
     rabbitmq_url: SecretStr = SecretStr("amqp://taskflow:taskflow@localhost:5672/")
     jobs_queue: str = Field(default="taskflow.jobs", min_length=1, max_length=255)
+
+
+class SMTPSettings(Settings):
+    smtp_host: str = Field(default="localhost", min_length=1)
+    smtp_port: int = Field(default=1025, ge=1, le=65535)
+    smtp_from: EmailStr = "taskflow@example.com"
+    smtp_timeout: float = Field(default=10, gt=0, allow_inf_nan=False)

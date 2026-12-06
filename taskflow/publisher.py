@@ -15,7 +15,7 @@ from taskflow.config import BrokerSettings
 from taskflow.logging_config import configure_logging
 from taskflow.models import OutboxEvent
 
-logger = logging.getLogger(__name__)
+logger = logging.getLogger("taskflow.publisher")
 
 
 class PublisherSettings(BrokerSettings):
